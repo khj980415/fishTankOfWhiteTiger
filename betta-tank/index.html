@@ -78,7 +78,9 @@
     W = window.innerWidth; H = window.innerHeight;
     cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
 
-    const aspect = W > H ? 1.6 : 0.64;
+    // 원래 어항 대비 세로 2배, 가로 1.5배 (물고기·수초는 원래 크기 유지)
+    const GROW_W = 1.5, GROW_H = 2;
+    const aspect = (W > H ? 1.6 : 0.64) * GROW_W / GROW_H;
     const padX = W > 600 ? 40 : 12;
     const padTop = 58, padBottom = 100;
     let tw = Math.min(W - padX * 2, (H - padTop - padBottom) * aspect);
@@ -86,10 +88,11 @@
     tank.w = tw; tank.h = th;
     tank.x = (W - tw) / 2;
     tank.y = padTop + (H - padTop - padBottom - th) / 2;
-    tank.waterTop = tank.y + th * 0.07;
-    tank.sandTop = tank.y + th * 0.84;
+    tank.waterTop = tank.y + th * 0.035;
+    tank.sandTop = tank.y + th * 0.9;
     tank.bottom = tank.y + th;
-    S = clamp(Math.min(tw / 1000, th / 600), 0.5, 1.35);
+    S = clamp(Math.min(tw / (1000 * GROW_W), th / (600 * GROW_H)), 0.4, 1.35);
+    tank.baseH = th / GROW_H; tank.baseW = tw / GROW_W;
 
     buildScenery();
     renderBg();
@@ -100,7 +103,7 @@
   // 모래 표면 높이 (살짝 굴곡)
   function sandY(x) {
     const u = (x - tank.x) / tank.w;
-    return tank.sandTop + tank.h * (0.025 * Math.sin(u * 5.2 + 0.6) + 0.018 * Math.sin(u * 11.3 + 2) + 0.02 * u);
+    return tank.sandTop - tank.baseH * 0.04 + tank.baseH * (0.025 * Math.sin(u * 5.2 + 0.6) + 0.018 * Math.sin(u * 11.3 + 2) + 0.02 * u);
   }
 
   function buildScenery() {
@@ -127,7 +130,7 @@
         const g = greens[Math.floor(r() * greens.length)];
         const p = {
           x, y: sandY(x) + tank.h * 0.02 * r(),
-          h: tank.h * lerp(c.hMin, c.hMax, r()),
+          h: tank.baseH * 1.15 * lerp(c.hMin, c.hMax, r()),
           w: (c.kind === 'tall' ? 9 : c.kind === 'carpet' ? 7 : 12) * S * lerp(0.7, 1.3, r()),
           lean: (r() - 0.5) * 0.5,
           phase: r() * TAU, speed: lerp(0.35, 0.7, r()),
@@ -141,7 +144,7 @@
     const stoneDefs = [[0.24, 0.09, 0.06], [0.29, 0.05, 0.035], [0.55, 0.07, 0.045], [0.7, 0.045, 0.03], [0.965, 0.06, 0.04]];
     for (const [u, sw, sh] of stoneDefs) {
       const x = tank.x + tank.w * u;
-      stones.push({ x, y: sandY(x) + tank.h * 0.03, rx: tank.w * sw * 0.5, ry: tank.h * sh, tone: lerp(0.75, 1.05, r()) });
+      stones.push({ x, y: sandY(x) + tank.baseH * 0.03, rx: tank.baseW * sw * 0.5, ry: tank.baseH * sh, tone: lerp(0.75, 1.05, r()) });
     }
   }
 
