@@ -1,6 +1,6 @@
 # fishTankOfWhiteTiger
 
-## betta-tank — 물멍 어항
+## betta-tank — 백호의 어항
 
 `betta-tank/index.html` 하나로 돌아가는 가상 어항이에요. 빌드 없이 브라우저로 열면 됩니다.
 
