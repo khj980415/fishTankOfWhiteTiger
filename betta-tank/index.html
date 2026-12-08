@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>물멍 어항</title>
+<meta name="claude:search" content="잔잔한 물멍용 가상 어항. 검은 플라캇 베타 한 마리가 혼자 느릿느릿 헤엄치고 네온테트라 여섯 마리가 무리 지어 다닌다. 수초가 하늘하늘 흔들리고 공기방울이 올라오며, 먹이 주기 버튼이나 물을 눌러 먹이를 주면 물고기들이 수면으로 올라와 먹는다. 디지털 아쿠아리움, 힐링 물고기 화면.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Gowun+Dodum&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #070a0e; overflow: hidden; }
+  body { font-family: "Gowun Dodum", system-ui, sans-serif; color: #dfe8ec; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: manipulation; }
+  .title {
+    position: fixed; left: 0; right: 0; top: max(14px, env(safe-area-inset-top));
+    text-align: center; font-family: "Gowun Batang", serif; font-size: 20px; letter-spacing: 0.08em;
+    color: #cfe3ea; opacity: 0.85; pointer-events: none; text-shadow: 0 2px 12px rgba(0,0,0,0.6);
+  }
+  .bar {
+    position: fixed; left: 0; right: 0; bottom: max(16px, env(safe-area-inset-bottom));
+    display: flex; justify-content: center; gap: 10px; pointer-events: none;
+  }
+  .bar button {
+    pointer-events: auto; font: inherit; font-size: 15px; color: #e9f3f5;
+    background: rgba(30, 52, 60, 0.55); border: 1px solid rgba(160, 210, 220, 0.28);
+    padding: 11px 22px; border-radius: 999px; cursor: pointer; min-height: 44px;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    transition: background 0.2s, transform 0.1s, opacity 0.6s;
+  }
+  .bar button:hover { background: rgba(44, 76, 86, 0.7); }
+  .bar button:active { transform: scale(0.97); }
+  .bar button:focus-visible { outline: 2px solid #8fe3f0; outline-offset: 2px; }
+  .hint { position: fixed; left: 0; right: 0; bottom: calc(max(16px, env(safe-area-inset-bottom)) + 52px);
+    text-align: center; font-size: 12px; color: #9fb7bf; opacity: 0; transition: opacity 0.8s; pointer-events: none; }
+  body.idle .bar button, body.idle .title { opacity: 0.15; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="검은 플라캇 베타 한 마리와 네온테트라 무리가 헤엄치는 어항"></canvas>
+<div class="title" id="title">물멍 어항</div>
+<div class="hint" id="hint">물을 톡 누르면 그 자리에 먹이가 떨어져요</div>
+<div class="bar"><button id="feed" type="button">먹이 주기</button></div>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- 이름: ?name=민지 → "민지의 어항" ----------
+  const params = new URLSearchParams(location.search);
+  const ownerName = (params.get('name') || '').trim().slice(0, 20);
+  if (ownerName) {
+    const t = ownerName + '의 어항';
+    document.getElementById('title').textContent = t;
+    document.title = t;
+  }
+
+  const cvs = document.getElementById('c');
+  const ctx = cvs.getContext('2d');
+  const TAU = Math.PI * 2;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  // 시드 고정 난수 (수초 배치가 리사이즈해도 그대로 보이게)
+  function seeded(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+
+  // ---------- 레이아웃 ----------
+  let W = 0, H = 0, DPR = 1, S = 1;
+  const tank = { x: 0, y: 0, w: 0, h: 0, waterTop: 0, sandTop: 0, bottom: 0 };
+  let bgLayer, glassLayer;
+  let plantsBack = [], plantsFront = [], stones = [];
+
+  function layout() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
+
+    const aspect = W > H ? 1.6 : 0.64;
+    const padX = W > 600 ? 40 : 12;
+    const padTop = 58, padBottom = 100;
+    let tw = Math.min(W - padX * 2, (H - padTop - padBottom) * aspect);
+    let th = tw / aspect;
+    tank.w = tw; tank.h = th;
+    tank.x = (W - tw) / 2;
+    tank.y = padTop + (H - padTop - padBottom - th) / 2;
+    tank.waterTop = tank.y + th * 0.07;
+    tank.sandTop = tank.y + th * 0.84;
+    tank.bottom = tank.y + th;
+    S = clamp(Math.min(tw / 1000, th / 600), 0.5, 1.35);
+
+    buildScenery();
+    renderBg();
+    renderGlass();
+    for (const f of allFish()) keepInside(f, true);
+  }
+
+  // 모래 표면 높이 (살짝 굴곡)
+  function sandY(x) {
+    const u = (x - tank.x) / tank.w;
+    return tank.sandTop + tank.h * (0.025 * Math.sin(u * 5.2 + 0.6) + 0.018 * Math.sin(u * 11.3 + 2) + 0.02 * u);
+  }
+
+  function buildScenery() {
+    const r = seeded(20261208);
+    plantsBack = []; plantsFront = []; stones = [];
+    const greens = [
+      ['#2f6b3f', '#4f9a55'], ['#2a5e46', '#3f8c63'], ['#3d7a3a', '#6aae55'],
+      ['#245640', '#357a55'], ['#4a8a3c', '#86c062']
+    ];
+    // 수초 덤불 위치 (어항 너비 비율)
+    const clumps = [
+      { u: 0.06, n: 9, hMin: 0.45, hMax: 0.72, kind: 'tall' },
+      { u: 0.15, n: 6, hMin: 0.25, hMax: 0.42, kind: 'blade' },
+      { u: 0.33, n: 5, hMin: 0.14, hMax: 0.24, kind: 'blade' },
+      { u: 0.62, n: 7, hMin: 0.2, hMax: 0.34, kind: 'blade' },
+      { u: 0.8, n: 10, hMin: 0.4, hMax: 0.68, kind: 'tall' },
+      { u: 0.93, n: 7, hMin: 0.3, hMax: 0.5, kind: 'blade' },
+      { u: 0.47, n: 4, hMin: 0.1, hMax: 0.16, kind: 'carpet' },
+      { u: 0.72, n: 4, hMin: 0.1, hMax: 0.15, kind: 'carpet' },
+    ];
+    for (const c of clumps) {
+      for (let i = 0; i < c.n; i++) {
+        const x = tank.x + tank.w * (c.u + (r() - 0.5) * 0.06);
+        const g = greens[Math.floor(r() * greens.length)];
+        const p = {
+          x, y: sandY(x) + tank.h * 0.02 * r(),
+          h: tank.h * lerp(c.hMin, c.hMax, r()),
+          w: (c.kind === 'tall' ? 9 : c.kind === 'carpet' ? 7 : 12) * S * lerp(0.7, 1.3, r()),
+          lean: (r() - 0.5) * 0.5,
+          phase: r() * TAU, speed: lerp(0.35, 0.7, r()),
+          amp: lerp(0.06, 0.13, r()) * (c.kind === 'tall' ? 1.2 : 1),
+          c1: g[0], c2: g[1], kind: c.kind,
+        };
+        (r() < 0.22 && c.kind !== 'tall' ? plantsFront : plantsBack).push(p);
+      }
+    }
+    // 돌
+    const stoneDefs = [[0.24, 0.09, 0.06], [0.29, 0.05, 0.035], [0.55, 0.07, 0.045], [0.7, 0.045, 0.03], [0.965, 0.06, 0.04]];
+    for (const [u, sw, sh] of stoneDefs) {
+      const x = tank.x + tank.w * u;
+      stones.push({ x, y: sandY(x) + tank.h * 0.03, rx: tank.w * sw * 0.5, ry: tank.h * sh, tone: lerp(0.75, 1.05, r()) });
+    }
+  }
+
+  // ---------- 고정 배경 (물, 모래, 돌) ----------
+  function makeLayer() {
+    const c = document.createElement('canvas');
+    c.width = cvs.width; c.height = cvs.height;
+    const g = c.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return [c, g];
+  }
+
+  function renderBg() {
+    const [c, g] = makeLayer();
+    bgLayer = c;
+    // 방 배경
+    const room = g.createRadialGradient(W / 2, tank.y + tank.h * 0.45, tank.w * 0.2, W / 2, H / 2, Math.max(W, H) * 0.8);
+    room.addColorStop(0, '#13202a'); room.addColorStop(1, '#05070a');
+    g.fillStyle = room; g.fillRect(0, 0, W, H);
+    // 어항 뒤 은은한 빛 번짐
+    g.save();
+    g.shadowColor = 'rgba(70, 170, 190, 0.35)'; g.shadowBlur = 80 * S;
+    g.fillStyle = '#0d2a33'; g.fillRect(tank.x, tank.y, tank.w, tank.h);
+    g.restore();
+
+    g.save();
+    g.beginPath(); g.rect(tank.x, tank.y, tank.w, tank.h); g.clip();
+    // 물 그라데이션
+    const water = g.createLinearGradient(0, tank.waterTop, 0, tank.bottom);
+    water.addColorStop(0, '#2c7f8c');
+    water.addColorStop(0.35, '#1b5f6e');
+    water.addColorStop(0.75, '#123f4d');
+    water.addColorStop(1, '#0c2c37');
+    g.fillStyle = water; g.fillRect(tank.x, tank.waterTop, tank.w, tank.h);
+    // 수면 위 공기층
+    const air = g.createLinearGradient(0, tank.y, 0, tank.waterTop);
+    air.addColorStop(0, 'rgba(180, 225, 230, 0.10)'); air.addColorStop(1, 'rgba(120, 200, 210, 0.16)');
+    g.fillStyle = '#0f252c'; g.fillRect(tank.x, tank.y, tank.w, tank.waterTop - tank.y);
+    g.fillStyle = air; g.fillRect(tank.x, tank.y, tank.w, tank.waterTop - tank.y);
+
+    // 먼 배경 수초 실루엣
+    const r = seeded(77);
+    g.fillStyle = 'rgba(10, 45, 45, 0.55)';
+    for (let i = 0; i < 26; i++) {
+      const x = tank.x + tank.w * r();
+      const h = tank.h * lerp(0.15, 0.5, r());
+      const w = 10 * S * lerp(0.6, 1.4, r());
+      const base = sandY(x) + 4;
+      const bend = (r() - 0.5) * w * 3;
+      g.beginPath();
+      g.moveTo(x - w / 2, base);
+      g.quadraticCurveTo(x - w / 2 + bend, base - h * 0.6, x + bend * 1.3, base - h);
+      g.quadraticCurveTo(x + w / 2 + bend, base - h * 0.6, x + w / 2, base);
+      g.fill();
+    }
+    // 깊이감 안개
+    const fog = g.createLinearGradient(0, tank.waterTop, 0, tank.bottom);
+    fog.addColorStop(0, 'rgba(60, 150, 160, 0.06)'); fog.addColorStop(1, 'rgba(5, 20, 25, 0.25)');
+    g.fillStyle = fog; g.fillRect(tank.x, tank.waterTop, tank.w, tank.h);
+
+    // 모래
+    g.beginPath();
+    g.moveTo(tank.x, tank.bottom);
+    for (let x = tank.x; x <= tank.x + tank.w + 4; x += 6) g.lineTo(x, sandY(x));
+    g.lineTo(tank.x + tank.w, tank.bottom); g.closePath();
+    const sand = g.createLinearGradient(0, tank.sandTop - tank.h * 0.03, 0, tank.bottom);
+    sand.addColorStop(0, '#8d8a72'); sand.addColorStop(0.25, '#6f6b57'); sand.addColorStop(1, '#3a382e');
+    g.fillStyle = sand; g.fill();
+    // 모래 알갱이
+    g.save(); g.clip();
+    for (let i = 0; i < 900; i++) {
+      const x = tank.x + tank.w * r();
+      const y = sandY(x) + (tank.bottom - sandY(x)) * r();
+      const l = 30 + r() * 45;
+      g.fillStyle = `hsla(${40 + r() * 20}, 12%, ${l}%, ${0.25 + r() * 0.4})`;
+      g.beginPath(); g.ellipse(x, y, (0.6 + r() * 1.6) * S, (0.5 + r() * 1.1) * S, r() * TAU, 0, TAU); g.fill();
+    }
+    g.restore();
+    // 돌
+    for (const s of stones) {
+      const sg = g.createRadialGradient(s.x - s.rx * 0.3, s.y - s.ry * 0.6, s.ry * 0.1, s.x, s.y, s.rx);
+      sg.addColorStop(0, `rgb(${120 * s.tone | 0},${125 * s.tone | 0},${118 * s.tone | 0})`);
+      sg.addColorStop(1, `rgb(${40 * s.tone | 0},${44 * s.tone | 0},${42 * s.tone | 0})`);
+      g.fillStyle = sg;
+      g.beginPath(); g.ellipse(s.x, s.y, s.rx, s.ry, 0, Math.PI, TAU); g.ellipse(s.x, s.y, s.rx, s.ry * 0.35, 0, 0, Math.PI); g.fill();
+    }
+    g.restore();
+  }
+
+  // ---------- 유리, 테두리, 조명 ----------
+  function renderGlass() {
+    const [c, g] = makeLayer();
+    glassLayer = c;
+    const { x, y, w, h } = tank;
+    // 유리 반사
+    g.save();
+    g.beginPath(); g.rect(x, y, w, h); g.clip();
+    const sheen = g.createLinearGradient(x, y, x + w * 0.5, y + h);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.07)'); sheen.addColorStop(0.3, 'rgba(255,255,255,0)');
+    sheen.addColorStop(0.62, 'rgba(255,255,255,0)'); sheen.addColorStop(0.66, 'rgba(255,255,255,0.035)'); sheen.addColorStop(0.72, 'rgba(255,255,255,0)');
+    g.fillStyle = sheen; g.fillRect(x, y, w, h);
+    // 가장자리 비네트
+    const vg = g.createRadialGradient(x + w / 2, y + h / 2, Math.min(w, h) * 0.35, x + w / 2, y + h / 2, Math.max(w, h) * 0.75);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,10,15,0.45)');
+    g.fillStyle = vg; g.fillRect(x, y, w, h);
+    g.restore();
+    // 유리 테두리
+    g.strokeStyle = 'rgba(170, 220, 230, 0.35)'; g.lineWidth = 1.5;
+    g.strokeRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5);
+    g.strokeStyle = 'rgba(170, 220, 230, 0.12)'; g.lineWidth = 1;
+    g.strokeRect(x + 5, y + 5, w - 10, h - 10);
+    // 위 조명 덮개
+    const lidH = Math.max(8, 12 * S);
+    const lid = g.createLinearGradient(0, y - lidH, 0, y);
+    lid.addColorStop(0, '#2a3036'); lid.addColorStop(1, '#14181c');
+    g.fillStyle = lid; roundRect(g, x - 6, y - lidH, w + 12, lidH, 4); g.fill();
+    g.fillStyle = 'rgba(210, 245, 250, 0.55)'; g.fillRect(x + w * 0.08, y - 2, w * 0.84, 2);
+    // 받침대
+    const baseH = Math.max(10, 16 * S);
+    const base = g.createLinearGradient(0, y + h, 0, y + h + baseH);
+    base.addColorStop(0, '#1d2226'); base.addColorStop(1, '#0b0d0f');
+    g.fillStyle = base; roundRect(g, x - 8, y + h, w + 16, baseH, 4); g.fill();
+  }
+
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+  }
+
+  // ---------- 움직이는 장식 ----------
+  function drawLightRays(t) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(tank.x, tank.waterTop, tank.w, tank.h); ctx.clip();
+    ctx.globalCompositeOperation = 'lighter';
+    const rays = 6;
+    for (let i = 0; i < rays; i++) {
+      const u = (i + 0.5) / rays + 0.05 * Math.sin(t * 0.07 + i * 1.7);
+      const cx = tank.x + tank.w * u;
+      const a = 0.035 + 0.03 * (0.5 + 0.5 * Math.sin(t * 0.25 + i * 2.1));
+      const topW = tank.w * 0.035, botW = tank.w * 0.11;
+      const skew = tank.w * 0.12;
+      const grd = ctx.createLinearGradient(0, tank.waterTop, 0, tank.sandTop);
+      grd.addColorStop(0, `rgba(190, 245, 240, ${a})`); grd.addColorStop(1, 'rgba(190, 245, 240, 0)');
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.moveTo(cx - topW, tank.waterTop); ctx.lineTo(cx + topW, tank.waterTop);
+      ctx.lineTo(cx + skew + botW, tank.sandTop); ctx.lineTo(cx + skew - botW, tank.sandTop);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSurface(t) {
+    const y0 = tank.waterTop;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(tank.x, tank.y, tank.w, tank.h); ctx.clip();
+    ctx.beginPath();
+    for (let x = tank.x; x <= tank.x + tank.w + 6; x += 6) {
+      const y = y0 + Math.sin(x * 0.02 + t * 1.3) * 1.2 * S + Math.sin(x * 0.047 - t * 0.9) * 0.8 * S + rippleAt(x, t);
+      x === tank.x ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(200, 245, 250, 0.55)'; ctx.lineWidth = 1.4; ctx.stroke();
+    // 수면 바로 아래 밝은 띠
+    const band = ctx.createLinearGradient(0, y0, 0, y0 + tank.h * 0.05);
+    band.addColorStop(0, 'rgba(170, 235, 240, 0.16)'); band.addColorStop(1, 'rgba(170, 235, 240, 0)');
+    ctx.fillStyle = band; ctx.fillRect(tank.x, y0, tank.w, tank.h * 0.05);
+    ctx.restore();
+  }
+
+  // 먹이 떨어질 때 수면 물결
+  const ripples = [];
+  function rippleAt(x, t) {
+    let d = 0;
+    for (const r of ripples) {
+      const age = t - r.t0; if (age > 2.5) continue;
+      const dist = Math.abs(x - r.x);
+      const front = age * 90 * S;
+      const k = Math.exp(-Math.pow((dist - front) / (14 * S), 2)) * Math.exp(-age * 1.6);
+      d += Math.sin((dist - front) * 0.25) * 2.4 * S * k;
+    }
+    return d;
+  }
+
+  function drawPlant(p, t) {
+    const segs = 9;
+    const pts = [];
+    let ang = -Math.PI / 2 + p.lean * 0.4;
+    let x = p.x, y = p.y;
+    const segLen = p.h / segs;
+    for (let i = 0; i <= segs; i++) {
+      pts.push([x, y]);
+      const k = i / segs;
+      ang += (Math.sin(t * p.speed + p.phase + i * 0.45) * p.amp + p.lean * 0.04) * k * 1.6;
+      x += Math.cos(ang) * segLen; y += Math.sin(ang) * segLen;
+    }
+    // 테이퍼된 잎 모양
+    const left = [], right = [];
+    for (let i = 0; i <= segs; i++) {
+      const [px, py] = pts[i];
+      const [nx, ny] = pts[Math.min(i + 1, segs)];
+      const [bx, by] = pts[Math.max(i - 1, 0)];
+      let dx = nx - bx, dy = ny - by; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+      const k = i / segs;
+      const hw = p.w * 0.5 * (p.kind === 'tall' ? (1 - k * 0.75) : Math.sin(Math.PI * Math.min(0.98, k * 0.9 + 0.08)) * (1 - k * 0.5) + 0.08);
+      left.push([px - dy * hw, py + dx * hw]); right.push([px + dy * hw, py - dx * hw]);
+    }
+    const grd = ctx.createLinearGradient(p.x, p.y, pts[segs][0], pts[segs][1]);
+    grd.addColorStop(0, p.c1); grd.addColorStop(1, p.c2);
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.moveTo(left[0][0], left[0][1]);
+    for (let i = 1; i <= segs; i++) ctx.lineTo(left[i][0], left[i][1]);
+    for (let i = segs; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+    ctx.closePath(); ctx.fill();
+    // 잎맥
+    ctx.strokeStyle = 'rgba(200, 240, 170, 0.18)'; ctx.lineWidth = Math.max(0.6, 0.9 * S);
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < segs; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+  }
+
+  // ---------- 공기방울 ----------
+  const bubbles = [];
+  let bubbleTimer = 0, burstTimer = 6;
+  function airstoneX() { return tank.x + tank.w * 0.885; }
+  function spawnBubble(x, y, size) {
+    bubbles.push({ x, y, r: size, vy: -rand(38, 55) * S, phase: rand(0, TAU), wob: rand(0.6, 1.4), born: now });
+  }
+  function updateBubbles(dt) {
+    bubbleTimer -= dt; burstTimer -= dt;
+    if (bubbleTimer <= 0) {
+      bubbleTimer = rand(0.35, 0.9);
+      spawnBubble(airstoneX() + rand(-3, 3) * S, sandY(airstoneX()) - 4 * S, rand(1.6, 3.4) * S);
+    }
+    if (burstTimer <= 0) { // 가끔 보글보글
+      burstTimer = rand(7, 14);
+      for (let i = 0; i < 6; i++) setTimeout(() => spawnBubble(airstoneX() + rand(-4, 4) * S, sandY(airstoneX()) - 4 * S, rand(1.5, 4.5) * S), i * 110);
+    }
+    if (Math.random() < dt * 0.12 && plantsBack.length) { // 수초에서 산소 방울 한 알
+      const p = plantsBack[(Math.random() * plantsBack.length) | 0];
+      spawnBubble(p.x + rand(-6, 6) * S, p.y - p.h * rand(0.4, 0.9), rand(1, 2) * S);
+    }
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.y += b.vy * dt;
+      b.vy = Math.max(b.vy - 6 * S * dt, -85 * S);
+      b.x += Math.sin(now * 3 * b.wob + b.phase) * 10 * S * dt;
+      b.r += 0.15 * S * dt;
+      if (b.y < tank.waterTop + b.r) { bubbles.splice(i, 1); }
+    }
+  }
+  function drawBubbles() {
+    for (const b of bubbles) {
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU);
+      ctx.fillStyle = 'rgba(200, 245, 255, 0.10)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(220, 250, 255, 0.55)'; ctx.lineWidth = 0.8; ctx.stroke();
+      ctx.beginPath(); ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.28, 0, TAU);
+      ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fill();
+    }
+  }
+  function drawAirstone() {
+    const x = airstoneX(), y = sandY(x);
+    ctx.fillStyle = '#2b2f33';
+    ctx.beginPath(); ctx.ellipse(x, y - 1 * S, 9 * S, 4 * S, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(160, 170, 175, 0.25)';
+    ctx.beginPath(); ctx.ellipse(x - 2 * S, y - 3 * S, 5 * S, 1.6 * S, 0, 0, TAU); ctx.fill();
+  }
+
+  // ---------- 떠다니는 부유물 ----------
+  const motes = [];
+  function initMotes() {
+    motes.length = 0;
+    for (let i = 0; i < 45; i++) motes.push({ u: Math.random(), v: Math.random(), r: rand(0.5, 1.5), s: rand(0.002, 0.008), p: rand(0, TAU) });
+  }
+  function drawMotes(dt) {
+    ctx.fillStyle = 'rgba(210, 240, 230, 0.35)';
+    for (const m of motes) {
+      m.v -= m.s * dt; m.u += Math.sin(now * 0.3 + m.p) * 0.002 * dt;
+      if (m.v < 0) { m.v = 1; m.u = Math.random(); }
+      const x = tank.x + tank.w * m.u, y = tank.waterTop + (tank.sandTop - tank.waterTop) * m.v;
+      ctx.globalAlpha = 0.4 + 0.4 * Math.sin(now * 0.8 + m.p);
+      ctx.beginPath(); ctx.arc(x, y, m.r * S, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- 먹이 ----------
+  const pellets = [];
+  function dropFood(x, count) {
+    const room = 40 - pellets.length;
+    count = Math.min(count, room);
+    for (let i = 0; i < count; i++) {
+      const px = clamp(x + rand(-1, 1) * 26 * S * Math.sqrt(count), tank.x + 20 * S, tank.x + tank.w - 20 * S);
+      pellets.push({
+        x: px, y: tank.waterTop + rand(0.5, 2) * S, vx: rand(-4, 4) * S,
+        floatT: rand(1.6, 3.2), state: 'float', r: rand(1.8, 2.6) * S, rest: 0,
+        hue: rand(18, 32), id: Math.random()
+      });
+    }
+    if (count > 0) ripples.push({ x, t0: now });
+    while (ripples.length > 8) ripples.shift();
+  }
+  function updatePellets(dt) {
+    for (let i = pellets.length - 1; i >= 0; i--) {
+      const p = pellets[i];
+      if (p.state === 'float') {
+        p.floatT -= dt;
+        p.x += p.vx * dt; p.vx *= 0.98;
+        p.y = tank.waterTop + 1.5 * S + Math.sin(now * 2 + p.id * 10) * 0.7 * S;
+        if (p.floatT <= 0) p.state = 'sink';
+      } else if (p.state === 'sink') {
+        p.y += 14 * S * dt;
+        p.x += Math.sin(now * 1.5 + p.id * 20) * 6 * S * dt;
+        const floor = sandY(p.x) - p.r;
+        if (p.y >= floor) { p.y = floor; p.state = 'rest'; }
+      } else {
+        p.rest += dt;
+        if (p.rest > 14) { pellets.splice(i, 1); }
+      }
+    }
+  }
+  function drawPellets() {
+    for (const p of pellets) {
+      const a = p.state === 'rest' ? clamp(1 - (p.rest - 10) / 4, 0, 1) : 1;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = `hsl(${p.hue}, 55%, 32%)`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      ctx.fillStyle = `hsla(${p.hue + 10}, 70%, 60%, 0.7)`;
+      ctx.beginPath(); ctx.arc(p.x - p.r * 0.35, p.y - p.r * 0.35, p.r * 0.4, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  // 먹이 먹을 때 작은 반짝임
+  const crumbs = [];
+  function crumbBurst(x, y) {
+    for (let i = 0; i < 5; i++) crumbs.push({ x, y, vx: rand(-14, 14) * S, vy: rand(-14, 6) * S, life: rand(0.3, 0.6) });
+  }
+  function drawCrumbs(dt) {
+    ctx.fillStyle = 'rgba(220, 170, 110, 0.8)';
+    for (let i = crumbs.length - 1; i >= 0; i--) {
+      const c = crumbs[i];
+      c.life -= dt; if (c.life <= 0) { crumbs.splice(i, 1); continue; }
+      c.x += c.vx * dt; c.y += c.vy * dt;
+      ctx.globalAlpha = c.life * 1.6;
+      ctx.beginPath(); ctx.arc(c.x, c.y, 0.8 * S, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- 물고기 공통 ----------
+  function makeFish(kind) {
+    const f = {
+      kind, x: rand(tank.x + tank.w * 0.2, tank.x + tank.w * 0.8), y: rand(tank.waterTop + tank.h * 0.2, tank.sandTop - tank.h * 0.15),
+      vx: rand(-1, 1), vy: rand(-0.3, 0.3), facing: Math.random() < 0.5 ? -1 : 1,
+      phase: rand(0, TAU), target: null, idle: 0, seed: Math.random(), fed: 0
+    };
+    return f;
+  }
+  function bounds(f) {
+    const L = f.L();
+    return {
+      l: tank.x + L * 0.7, r: tank.x + tank.w - L * 0.7,
+      t: tank.waterTop + L * 0.22, b: Math.min(tank.sandTop, sandY(f.x)) - L * 0.3
+    };
+  }
+  function keepInside(f, hard) {
+    const b = bounds(f);
+    if (hard) { f.x = clamp(f.x, b.l, b.r); f.y = clamp(f.y, b.t, b.b); }
+  }
+  function wallForce(f) {
+    const b = bounds(f);
+    const m = 70 * S;
+    let fx = 0, fy = 0;
+    if (f.x < b.l + m) fx += (b.l + m - f.x) / m;
+    if (f.x > b.r - m) fx -= (f.x - (b.r - m)) / m;
+    if (f.y < b.t + m * 0.6) fy += (b.t + m * 0.6 - f.y) / (m * 0.6);
+    if (f.y > b.b - m * 0.6) fy -= (f.y - (b.b - m * 0.6)) / (m * 0.6);
+    return [fx, fy];
+  }
+  function nearestPellet(f, maxDist) {
+    let best = null, bd = maxDist * maxDist;
+    for (const p of pellets) {
+      if (p.state === 'rest' && p.rest > 9) continue;
+      const dx = p.x - f.x, dy = p.y - f.y, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+  function tryEat(f) {
+    const L = f.L();
+    const dir = Math.sign(f.facing) || 1;
+    const mx = f.x + dir * L * 0.48, my = f.y;
+    for (let i = 0; i < pellets.length; i++) {
+      const p = pellets[i];
+      if (Math.hypot(p.x - mx, p.y - my) < L * 0.16 + p.r) {
+        pellets.splice(i, 1);
+        crumbBurst(p.x, p.y);
+        f.fed = 0.35; // 입 오물오물
+        return true;
+      }
+    }
+    return false;
+  }
+  function integrate(f, ax, ay, dt, maxSpeed) {
+    f.vx += ax * dt; f.vy += ay * dt;
+    const sp = Math.hypot(f.vx, f.vy);
+    if (sp > maxSpeed) { f.vx *= maxSpeed / sp; f.vy *= maxSpeed / sp; }
+    f.vy *= 1 - 0.6 * dt; // 물고기는 수평으로 다니는 걸 좋아함
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    keepInside(f, true);
+    // 방향 전환 (부드럽게 뒤집힘)
+    const want = Math.abs(f.vx) > 3 * S ? Math.sign(f.vx) : Math.sign(f.facing);
+    f.facing = lerp(f.facing, want, 1 - Math.exp(-dt * 4.5));
+    f.fed = Math.max(0, f.fed - dt);
+  }
+
+  // ---------- 베타 (혼자, 느릿느릿 우아하게) ----------
+  const betta = makeFish('betta');
+  betta.L = () => 92 * S;
+  function pickBettaTarget() {
+    const b = bounds(betta);
+    // 가끔은 수초 근처나 수면 근처를 순찰
+    const y = Math.random() < 0.25 ? lerp(b.t, b.t + (b.b - b.t) * 0.25, Math.random()) : lerp(b.t + (b.b - b.t) * 0.15, b.b, Math.random());
+    betta.target = { x: lerp(b.l, b.r, Math.random()), y };
+  }
+  function updateBetta(dt) {
+    const f = betta;
+    let ax = 0, ay = 0, maxSpeed = 34 * S, accel = 22 * S;
+    const food = nearestPellet(f, tank.w);
+    if (food) {
+      f.target = { x: food.x - (Math.sign(f.facing) || 1) * f.L() * 0.45, y: food.y };
+      maxSpeed = 70 * S; accel = 60 * S; f.idle = 0;
+      // 먹이를 향해 몸을 돌림
+      const dx = food.x - f.x;
+      if (Math.abs(dx) > f.L() * 0.2) f.target.x = food.x - Math.sign(dx) * f.L() * 0.45;
+    } else if (!f.target) {
+      if (f.idle > 0) f.idle -= dt; else pickBettaTarget();
+    }
+    if (f.target) {
+      const dx = f.target.x - f.x, dy = f.target.y - f.y, d = Math.hypot(dx, dy);
+      const arrive = clamp(d / (90 * S), 0.12, 1);
+      const dvx = dx / (d || 1) * maxSpeed * arrive - f.vx, dvy = dy / (d || 1) * maxSpeed * arrive - f.vy;
+      const dl = Math.hypot(dvx, dvy) || 1;
+      ax += dvx / dl * accel; ay += dvy / dl * accel;
+      if (d < 14 * S && !food) { f.target = null; f.idle = rand(1.5, 5); }
+    } else {
+      // 제자리에서 둥실 (호버링)
+      ax -= f.vx * 0.9; ay += (Math.sin(now * 0.7 + f.seed * 9) * 4 * S - f.vy) * 0.8;
+    }
+    const [wx, wy] = wallForce(f);
+    ax += wx * 40 * S; ay += wy * 40 * S;
+    integrate(f, ax, ay, dt, maxSpeed);
+    if (food) tryEat(f);
+    const sp = Math.hypot(f.vx, f.vy);
+    f.phase += dt * (2.2 + sp / (12 * S));
+  }
+
+  function drawBetta(f) {
+    const L = f.L();
+    const sp = Math.hypot(f.vx, f.vy);
+    const sx = Math.sign(f.facing) * Math.max(Math.abs(f.facing), 0.18);
+    const pitch = clamp(Math.atan2(f.vy, Math.abs(f.vx) + 8 * S), -0.5, 0.5);
+    const wag = Math.sin(f.phase) * (0.1 + Math.min(sp / (60 * S), 1) * 0.12);
+    const flow = Math.sin(f.phase * 0.7 + 1);
+
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.scale(sx, 1);
+    ctx.rotate(pitch);
+
+    const finGrad = (x0, y0, x1, y1) => {
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(10, 10, 16, 0.96)');
+      g.addColorStop(0.7, 'rgba(18, 22, 34, 0.88)');
+      g.addColorStop(1, 'rgba(70, 95, 140, 0.45)');
+      return g;
+    };
+
+    // 배지느러미 (뒤쪽, 몸보다 먼저)
+    ctx.save();
+    ctx.translate(0.12 * L, 0.1 * L);
+    ctx.rotate(wag * 0.25);
+    ctx.fillStyle = finGrad(0, 0, -0.3 * L, 0.2 * L);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-0.05 * L, (0.2 + flow * 0.01) * L, -0.32 * L, (0.24 + flow * 0.02) * L, -0.45 * L, 0.06 * L);
+    ctx.lineTo(-0.3 * L, -0.01 * L);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+
+    // 등지느러미
+    ctx.save();
+    ctx.translate(-0.02 * L, -0.12 * L);
+    ctx.rotate(-wag * 0.2);
+    ctx.fillStyle = finGrad(0, 0, -0.2 * L, -0.2 * L);
+    ctx.beginPath();
+    ctx.moveTo(0.04 * L, 0.01 * L);
+    ctx.bezierCurveTo(0, -0.14 * L, -0.24 * L, (-0.2 + flow * 0.015) * L, -0.33 * L, 0.0);
+    ctx.lineTo(-0.2 * L, 0.02 * L);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+
+    // 꼬리지느러미 (둥근 부채꼴, 플라캇이라 짧은 편)
+    ctx.save();
+    ctx.translate(-0.3 * L, 0);
+    ctx.rotate(wag);
+    const tw1 = Math.sin(f.phase * 1.3) * 0.03 * L, tw2 = Math.sin(f.phase * 1.3 + 1.5) * 0.03 * L;
+    ctx.fillStyle = finGrad(0, 0, -0.42 * L, 0);
+    ctx.beginPath();
+    ctx.moveTo(0, -0.06 * L);
+    ctx.bezierCurveTo(-0.12 * L, -0.24 * L, (-0.4 + tw1 / L) * L, -0.26 * L + tw1, -0.43 * L + tw2, -0.02 * L);
+    ctx.bezierCurveTo(-0.4 * L + tw2, 0.24 * L - tw1, -0.12 * L, 0.24 * L, 0, 0.06 * L);
+    ctx.closePath(); ctx.fill();
+    // 지느러미 줄기
+    ctx.strokeStyle = 'rgba(90, 120, 170, 0.22)'; ctx.lineWidth = Math.max(0.5, 0.7 * S);
+    for (let i = -3; i <= 3; i++) {
+      ctx.beginPath(); ctx.moveTo(-0.02 * L, i * 0.012 * L);
+      ctx.quadraticCurveTo(-0.22 * L, i * 0.05 * L, (-0.39 + Math.abs(i) * 0.012) * L, i * 0.068 * L + tw2 * 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 몸통
+    ctx.beginPath();
+    ctx.moveTo(0.5 * L, 0.01 * L);
+    ctx.bezierCurveTo(0.48 * L, -0.11 * L, 0.22 * L, -0.15 * L, -0.08 * L, -0.135 * L);
+    ctx.quadraticCurveTo(-0.27 * L, -0.105 * L, -0.33 * L, -0.06 * L);
+    ctx.lineTo(-0.33 * L, 0.06 * L);
+    ctx.quadraticCurveTo(-0.24 * L, 0.11 * L, -0.04 * L, 0.125 * L);
+    ctx.bezierCurveTo(0.24 * L, 0.14 * L, 0.47 * L, 0.11 * L, 0.5 * L, 0.01 * L);
+    ctx.closePath();
+    const body = ctx.createLinearGradient(0, -0.14 * L, 0, 0.13 * L);
+    body.addColorStop(0, '#1c2233'); body.addColorStop(0.45, '#0b0c12'); body.addColorStop(1, '#06060a');
+    ctx.fillStyle = body; ctx.fill();
+    // 은은한 청색 광택 (빛 받는 비늘)
+    ctx.save(); ctx.clip();
+    const sheenX = Math.sin(now * 0.4 + f.seed * 5) * 0.15 * L;
+    const sh = ctx.createRadialGradient(sheenX, -0.06 * L, 0, sheenX, -0.06 * L, 0.3 * L);
+    sh.addColorStop(0, 'rgba(80, 120, 190, 0.28)'); sh.addColorStop(1, 'rgba(80, 120, 190, 0)');
+    ctx.fillStyle = sh; ctx.fillRect(-0.4 * L, -0.2 * L, 0.9 * L, 0.4 * L);
+    // 비늘 무늬
+    ctx.strokeStyle = 'rgba(110, 140, 200, 0.09)'; ctx.lineWidth = 0.7;
+    for (let i = 0; i < 7; i++) for (let j = -1; j <= 1; j++) {
+      ctx.beginPath(); ctx.arc(0.25 * L - i * 0.07 * L, j * 0.055 * L + (i % 2) * 0.027 * L, 0.035 * L, -1.2, 1.2); ctx.stroke();
+    }
+    ctx.restore();
+    // 테두리 림라이트
+    ctx.strokeStyle = 'rgba(140, 180, 220, 0.22)'; ctx.lineWidth = 0.9; ctx.stroke();
+
+    // 아가미 선
+    ctx.strokeStyle = 'rgba(120, 150, 200, 0.25)'; ctx.lineWidth = 0.9;
+    ctx.beginPath(); ctx.moveTo(0.3 * L, -0.08 * L); ctx.quadraticCurveTo(0.25 * L, 0, 0.3 * L, 0.08 * L); ctx.stroke();
+
+    // 가슴지느러미 (투명하게 파닥파닥)
+    ctx.save();
+    ctx.translate(0.24 * L, 0.03 * L);
+    ctx.rotate(0.5 + Math.sin(now * 7 + f.seed) * 0.35);
+    ctx.fillStyle = 'rgba(120, 150, 190, 0.22)';
+    ctx.beginPath(); ctx.ellipse(-0.06 * L, 0, 0.07 * L, 0.03 * L, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+
+    // 배쪽 가는 지느러미 (베타 특유의 실 같은 것)
+    ctx.strokeStyle = 'rgba(20, 22, 32, 0.9)'; ctx.lineWidth = Math.max(1, 1.6 * S); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0.22 * L, 0.11 * L);
+    ctx.quadraticCurveTo(0.17 * L, 0.2 * L, (0.1 + Math.sin(f.phase * 0.8) * 0.02) * L, 0.27 * L); ctx.stroke();
+
+    // 눈
+    ctx.fillStyle = '#0a0a0a';
+    ctx.beginPath(); ctx.arc(0.38 * L, -0.025 * L, 0.035 * L, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(150, 170, 200, 0.35)'; ctx.lineWidth = 0.8; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath(); ctx.arc(0.39 * L, -0.035 * L, 0.01 * L, 0, TAU); ctx.fill();
+    // 입 (먹을 때 오물)
+    if (f.fed > 0) {
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.ellipse(0.495 * L, 0.012 * L, 0.012 * L, 0.012 * L * (0.6 + Math.sin(f.fed * 40) * 0.4), 0, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------- 네온테트라 (무리 지어 다님) ----------
+  const tetras = [];
+  const school = { goal: { x: 0, y: 0 }, timer: 0 };
+  function makeTetra() { const f = makeFish('tetra'); f.L = () => 27 * S * (0.92 + f.seed * 0.16); return f; }
+  function pickSchoolGoal() {
+    const b = { l: tank.x + tank.w * 0.12, r: tank.x + tank.w * 0.88, t: tank.waterTop + tank.h * 0.12, bt: tank.sandTop - tank.h * 0.12 };
+    // 베타랑 너무 가깝지 않은 곳으로
+    for (let i = 0; i < 6; i++) {
+      const g = { x: lerp(b.l, b.r, Math.random()), y: lerp(b.t, b.bt, Math.random()) };
+      if (Math.hypot(g.x - betta.x, g.y - betta.y) > tank.w * 0.22 || i === 5) { school.goal = g; break; }
+    }
+    school.timer = rand(5, 10);
+  }
+  function updateTetras(dt) {
+    school.timer -= dt;
+    if (school.timer <= 0) pickSchoolGoal();
+    const anyFood = pellets.length > 0;
+    for (const f of tetras) {
+      const L = f.L();
+      let cx = 0, cy = 0, avx = 0, avy = 0, sx = 0, sy = 0, n = 0;
+      for (const o of tetras) {
+        if (o === f) continue;
+        const dx = o.x - f.x, dy = o.y - f.y, d = Math.hypot(dx, dy);
+        if (d < 130 * S) { cx += o.x; cy += o.y; avx += o.vx; avy += o.vy; n++; }
+        if (d < 26 * S && d > 0) { sx -= dx / d * (26 * S - d) / (26 * S); sy -= dy / d * (26 * S - d) / (26 * S); }
+      }
+      let ax = 0, ay = 0;
+      let maxSpeed = 62 * S;
+      const food = anyFood ? nearestPellet(f, tank.w * 0.7) : null;
+      if (n) {
+        cx /= n; cy /= n; avx /= n; avy /= n;
+        const coh = food ? 0.15 : 0.9;
+        ax += (cx - f.x) * coh; ay += (cy - f.y) * coh;
+        ax += (avx - f.vx) * (food ? 0.3 : 1.1); ay += (avy - f.vy) * (food ? 0.3 : 1.1);
+      }
+      ax += sx * 260 * S; ay += sy * 260 * S;
+      if (food) {
+        const dx = food.x - f.x, dy = food.y - f.y, d = Math.hypot(dx, dy) || 1;
+        ax += dx / d * 150 * S; ay += dy / d * 150 * S;
+        maxSpeed = 95 * S;
+        tryEat(f);
+      } else {
+        const dx = school.goal.x - f.x, dy = school.goal.y - f.y, d = Math.hypot(dx, dy) || 1;
+        ax += dx / d * 26 * S; ay += dy / d * 18 * S;
+      }
+      // 베타 근처는 살짝 피함
+      const bx = f.x - betta.x, by = f.y - betta.y, bd = Math.hypot(bx, by);
+      const fear = 85 * S;
+      if (bd < fear && !food) { ax += bx / bd * (fear - bd) * 3; ay += by / bd * (fear - bd) * 3; }
+      // 작은 흔들림
+      ax += Math.sin(now * 1.7 + f.seed * 40) * 10 * S; ay += Math.cos(now * 1.3 + f.seed * 30) * 6 * S;
+      const [wx, wy] = wallForce(f);
+      ax += wx * 160 * S; ay += wy * 160 * S;
+      integrate(f, ax, ay, dt, maxSpeed);
+      // 너무 멈추지 않게
+      const sp = Math.hypot(f.vx, f.vy);
+      if (sp < 14 * S) { f.vx += Math.sign(f.facing) * 20 * S * dt; }
+      f.phase += dt * (6 + sp / (5 * S));
+    }
+  }
+
+  function drawTetra(f) {
+    const L = f.L();
+    const sx = Math.sign(f.facing) * Math.max(Math.abs(f.facing), 0.18);
+    const pitch = clamp(Math.atan2(f.vy, Math.abs(f.vx) + 5 * S), -0.55, 0.55);
+    const wag = Math.sin(f.phase) * 0.28;
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.scale(sx, 1);
+    ctx.rotate(pitch);
+
+    // 꼬리 (갈라진 모양, 투명)
+    ctx.save();
+    ctx.translate(-0.36 * L, 0);
+    ctx.rotate(wag);
+    ctx.fillStyle = 'rgba(200, 215, 220, 0.35)';
+    ctx.beginPath();
+    ctx.moveTo(0.02 * L, 0);
+    ctx.lineTo(-0.2 * L, -0.15 * L);
+    ctx.quadraticCurveTo(-0.13 * L, 0, -0.2 * L, 0.15 * L);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(230, 60, 70, 0.35)';
+    ctx.beginPath(); ctx.moveTo(0.02 * L, 0); ctx.lineTo(-0.08 * L, -0.05 * L); ctx.lineTo(-0.08 * L, 0.05 * L); ctx.closePath(); ctx.fill();
+    ctx.restore();
+
+    // 등/배 지느러미 (투명)
+    ctx.fillStyle = 'rgba(210, 225, 230, 0.25)';
+    ctx.beginPath(); ctx.moveTo(-0.02 * L, -0.15 * L); ctx.lineTo(-0.12 * L, -0.27 * L); ctx.lineTo(-0.16 * L, -0.13 * L); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-0.02 * L, 0.15 * L); ctx.lineTo(-0.18 * L, 0.22 * L); ctx.lineTo(-0.26 * L, 0.1 * L); ctx.closePath(); ctx.fill();
+
+    // 몸통
+    ctx.beginPath();
+    ctx.moveTo(0.5 * L, 0.02 * L);
+    ctx.bezierCurveTo(0.45 * L, -0.13 * L, 0.12 * L, -0.19 * L, -0.18 * L, -0.13 * L);
+    ctx.quadraticCurveTo(-0.32 * L, -0.08 * L, -0.38 * L, -0.04 * L);
+    ctx.lineTo(-0.38 * L, 0.04 * L);
+    ctx.quadraticCurveTo(-0.32 * L, 0.09 * L, -0.18 * L, 0.15 * L);
+    ctx.bezierCurveTo(0.1 * L, 0.2 * L, 0.42 * L, 0.15 * L, 0.5 * L, 0.02 * L);
+    ctx.closePath();
+    const body = ctx.createLinearGradient(0, -0.18 * L, 0, 0.18 * L);
+    body.addColorStop(0, 'rgba(120, 130, 115, 0.95)');
+    body.addColorStop(0.45, 'rgba(205, 220, 225, 0.92)');
+    body.addColorStop(1, 'rgba(240, 245, 245, 0.95)');
+    ctx.fillStyle = body; ctx.fill();
+    ctx.save(); ctx.clip();
+    // 빨간 아랫배 (뒤쪽 절반)
+    const red = ctx.createLinearGradient(0.1 * L, 0, -0.38 * L, 0);
+    red.addColorStop(0, 'rgba(225, 35, 50, 0)'); red.addColorStop(0.3, 'rgba(225, 35, 50, 0.95)'); red.addColorStop(1, 'rgba(200, 25, 40, 0.95)');
+    ctx.fillStyle = red; ctx.fillRect(-0.4 * L, 0.0, 0.55 * L, 0.2 * L);
+    ctx.restore();
+    // 네온 파란 줄 (빛남)
+    const shimmer = 0.75 + 0.25 * Math.sin(now * 2.5 + f.seed * 20 + f.x * 0.01);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.shadowColor = `rgba(60, 230, 255, ${0.9 * shimmer})`; ctx.shadowBlur = 7 * S;
+    ctx.strokeStyle = `rgba(70, 225, 255, ${shimmer})`; ctx.lineWidth = 0.07 * L;
+    ctx.beginPath(); ctx.moveTo(0.33 * L, -0.045 * L); ctx.quadraticCurveTo(0, -0.07 * L, -0.33 * L, -0.025 * L); ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = `rgba(200, 250, 255, ${0.6 * shimmer})`; ctx.lineWidth = 0.022 * L;
+    ctx.beginPath(); ctx.moveTo(0.3 * L, -0.05 * L); ctx.quadraticCurveTo(0, -0.075 * L, -0.28 * L, -0.032 * L); ctx.stroke();
+    ctx.restore();
+    // 눈
+    ctx.fillStyle = '#101010';
+    ctx.beginPath(); ctx.arc(0.36 * L, -0.005 * L, 0.055 * L, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(160, 230, 255, 0.7)';
+    ctx.beginPath(); ctx.arc(0.36 * L, -0.005 * L, 0.055 * L, -2.4, -0.8); ctx.lineWidth = 0.8; ctx.strokeStyle = 'rgba(120, 220, 255, 0.6)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(0.375 * L, -0.02 * L, 0.016 * L, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+
+  function allFish() { return [betta, ...tetras]; }
+
+  // ---------- 입력 ----------
+  const feedBtn = document.getElementById('feed');
+  const hint = document.getElementById('hint');
+  let hintShown = false;
+  feedBtn.addEventListener('click', () => {
+    const n = 8 + ((Math.random() * 4) | 0);
+    dropFood(tank.x + tank.w * rand(0.3, 0.7), n);
+    if (!hintShown) { hintShown = true; hint.style.opacity = 1; setTimeout(() => hint.style.opacity = 0, 3500); }
+  });
+  cvs.addEventListener('pointerdown', (e) => {
+    const x = e.clientX, y = e.clientY;
+    if (x > tank.x && x < tank.x + tank.w && y > tank.y && y < tank.bottom) dropFood(x, 3 + ((Math.random() * 2) | 0));
+  });
+  // 가만히 두면 UI가 옅어져서 물멍에 집중
+  let idleT;
+  function wake() { document.body.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add('idle'), 5000); }
+  ['pointermove', 'pointerdown', 'keydown', 'focusin'].forEach(ev => window.addEventListener(ev, wake));
+  wake();
+
+  // ---------- 루프 ----------
+  let now = 0, last = performance.now();
+  function frame(ts) {
+    const dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts; now += dt;
+
+    updateBubbles(dt);
+    updatePellets(dt);
+    updateBetta(dt);
+    updateTetras(dt);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(bgLayer, 0, 0);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    drawLightRays(now);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(tank.x, tank.y, tank.w, tank.h); ctx.clip();
+    for (const p of plantsBack) drawPlant(p, now);
+    drawAirstone();
+    drawBubbles();
+    drawPellets();
+    drawCrumbs(dt);
+    // 깊이 정렬은 단순하게: 테트라 → 베타 (베타가 주인공)
+    for (const f of tetras) drawTetra(f);
+    drawBetta(betta);
+    for (const p of plantsFront) drawPlant(p, now);
+    drawMotes(dt);
+    ctx.restore();
+    drawSurface(now);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(glassLayer, 0, 0);
+
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- 시작 ----------
+  layout();
+  for (let i = 0; i < 6; i++) tetras.push(makeTetra());
+  // 테트라는 한 무리로 시작
+  const sx0 = tank.x + tank.w * 0.3, sy0 = tank.waterTop + tank.h * 0.45;
+  tetras.forEach((f, i) => { f.x = sx0 + (i % 3) * 22 * S + rand(-5, 5); f.y = sy0 + Math.floor(i / 3) * 16 * S + rand(-4, 4); f.vx = 30 * S; f.facing = 1; });
+  betta.x = tank.x + tank.w * 0.65; betta.y = tank.waterTop + tank.h * 0.4; betta.facing = -1; betta.vx = -10 * S;
+  pickSchoolGoal();
+  initMotes();
+  window.addEventListener('resize', () => {
+    const ox = tank.x, oy = tank.y, ow = tank.w, oh = tank.h;
+    layout();
+    for (const f of allFish()) { f.x = tank.x + (f.x - ox) / ow * tank.w; f.y = tank.y + (f.y - oy) / oh * tank.h; keepInside(f, true); }
+    pellets.length = 0; bubbles.length = 0; betta.target = null; pickSchoolGoal();
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
