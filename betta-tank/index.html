@@ -140,6 +140,22 @@
         (r() < 0.22 && c.kind !== 'tall' ? plantsFront : plantsBack).push(p);
       }
     }
+    // 붕어마름 (따로 시드를 써서 기존 수초 배치는 그대로)
+    const rh = seeded(4242);
+    const horn = [{ u: 0.25, n: 4, hMin: 0.42, hMax: 0.62 }, { u: 0.56, n: 3, hMin: 0.32, hMax: 0.48 }, { u: 0.71, n: 2, hMin: 0.25, hMax: 0.35 }];
+    for (const c of horn) {
+      for (let i = 0; i < c.n; i++) {
+        const x = tank.x + tank.w * (c.u + (rh() - 0.5) * 0.045);
+        plantsBack.push({
+          x, y: sandY(x) + tank.baseH * 0.015 * rh(),
+          h: tank.baseH * 1.15 * lerp(c.hMin, c.hMax, rh()),
+          nl: 14 * S * lerp(0.85, 1.2, rh()),
+          lean: (rh() - 0.5) * 0.6,
+          phase: rh() * TAU, speed: lerp(0.3, 0.55, rh()), amp: lerp(0.05, 0.1, rh()),
+          hue: lerp(95, 118, rh()), kind: 'hornwort',
+        });
+      }
+    }
     // 돌
     const stoneDefs = [[0.24, 0.09, 0.06], [0.29, 0.05, 0.035], [0.55, 0.07, 0.045], [0.7, 0.045, 0.03], [0.965, 0.06, 0.04]];
     for (const [u, sw, sh] of stoneDefs) {
@@ -331,7 +347,57 @@
     return d;
   }
 
+  // 붕어마름: 가는 줄기 + 마디마다 바늘 같은 잎이 돌려나고, 끝은 여우꼬리처럼 촘촘
+  function drawHornwort(p, t) {
+    const segs = 26;
+    const pts = [], angs = [];
+    let ang = -Math.PI / 2 + p.lean * 0.3;
+    let x = p.x, y = p.y;
+    const segLen = p.h / segs;
+    for (let i = 0; i <= segs; i++) {
+      pts.push([x, y]); angs.push(ang);
+      const k = i / segs;
+      ang += (Math.sin(t * p.speed + p.phase + i * 0.35) * p.amp + p.lean * 0.03) * k * 0.9;
+      x += Math.cos(ang) * segLen; y += Math.sin(ang) * segLen;
+    }
+    // 줄기
+    ctx.strokeStyle = `hsl(${p.hue}, 45%, 22%)`; ctx.lineWidth = Math.max(1, 1.6 * S); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i <= segs; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    // 잎 (아래는 성글고 어둡게, 위로 갈수록 촘촘하고 밝게)
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.beginPath();
+      for (let i = 2; i <= segs; i++) {
+        const k = i / segs;
+        if ((k > 0.6) !== (pass === 1)) continue;
+        const [sx, sy] = pts[i], a = angs[i];
+        const tipShrink = k > 0.8 ? 1 - (k - 0.8) * 2.4 : 1;
+        const len = p.nl * tipShrink * (0.75 + 0.25 * Math.sin(i * 1.7 + p.phase));
+        const n = 8;
+        for (let j = 0; j < n; j++) {
+          const side = j % 2 ? 1 : -1;
+          const spread = 0.55 + 1.35 * ((j >> 1) / (n / 2 - 1)) + ((i % 2) ? 0.2 : 0); // 위쪽~옆~아래쪽으로 퍼짐
+          const flutter = Math.sin(t * 1.4 + p.phase + i * 0.9 + j) * 0.08;
+          const la = a + side * spread + flutter;
+          const l = len * (0.6 + 0.4 * Math.sin(spread)); // 앞뒤로 향한 잎은 짧아 보이게
+          const ex = sx + Math.cos(la) * l, ey = sy + Math.sin(la) * l;
+          const cx = sx + Math.cos(la - side * 0.25) * l * 0.55, cy = sy + Math.sin(la - side * 0.25) * l * 0.55;
+          ctx.moveTo(sx, sy); ctx.quadraticCurveTo(cx, cy, ex, ey);
+          // 끝이 두 갈래
+          const fl = l * 0.22;
+          ctx.moveTo(ex, ey); ctx.lineTo(ex + Math.cos(la + 0.45) * fl, ey + Math.sin(la + 0.45) * fl);
+          ctx.moveTo(ex, ey); ctx.lineTo(ex + Math.cos(la - 0.45) * fl, ey + Math.sin(la - 0.45) * fl);
+        }
+      }
+      ctx.strokeStyle = pass ? `hsla(${p.hue}, 55%, 42%, 0.95)` : `hsla(${p.hue}, 45%, 30%, 0.9)`;
+      ctx.lineWidth = Math.max(0.6, 0.9 * S);
+      ctx.stroke();
+    }
+  }
+
   function drawPlant(p, t) {
+    if (p.kind === 'hornwort') return drawHornwort(p, t);
     const segs = 9;
     const pts = [];
     let ang = -Math.PI / 2 + p.lean * 0.4;
