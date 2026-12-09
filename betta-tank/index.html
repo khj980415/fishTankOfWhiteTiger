@@ -11,7 +11,13 @@
 <style>
   html, body { margin: 0; height: 100%; background: #070a0e; overflow: hidden; }
   body { font-family: "Gowun Dodum", system-ui, sans-serif; color: #dfe8ec; -webkit-tap-highlight-color: transparent; }
-  canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: manipulation; }
+  /* 어항은 정해진 몇 단계 크기로만 그리고, 화면보다 넓으면 옆으로 밀어서 봄 */
+  .scroller { position: fixed; inset: 0; overflow: auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .scroller::-webkit-scrollbar { display: none; }
+  .stage { position: relative; }
+  canvas { display: block; position: absolute; left: 0; top: 0; touch-action: pan-x pan-y; }
+  .swipe { position: fixed; left: 0; right: 0; top: calc(max(14px, env(safe-area-inset-top)) + 30px); text-align: center;
+    font-size: 12px; color: #9fb7bf; opacity: 0; transition: opacity 0.8s; pointer-events: none; }
   .title {
     position: fixed; left: 0; right: 0; top: max(14px, env(safe-area-inset-top));
     text-align: center; font-family: "Gowun Batang", serif; font-size: 20px; letter-spacing: 0.08em;
@@ -37,7 +43,8 @@
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="검은 플라캇 베타 한 마리와 네온테트라 무리가 헤엄치는 어항"></canvas>
+<div class="scroller" id="scroller"><div class="stage" id="stage"><canvas id="c" aria-label="검은 플라캇 베타 한 마리와 네온테트라 무리가 헤엄치는 어항"></canvas></div></div>
+<div class="swipe" id="swipe">← 옆으로 밀어서 어항 구경 →</div>
 <div class="title" id="title">백호의 어항</div>
 <div class="hint" id="hint">물을 톡 누르면 그 자리에 먹이가 떨어져요</div>
 <div class="bar"><button id="feed" type="button">먹이 주기</button></div>
@@ -55,6 +62,8 @@
   }
 
   const cvs = document.getElementById('c');
+  const stage = document.getElementById('stage');
+  const scroller = document.getElementById('scroller');
   const ctx = cvs.getContext('2d');
   const TAU = Math.PI * 2;
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -73,25 +82,36 @@
   let bgLayer, glassLayer;
   let plantsBack = [], plantsFront = [], stones = [];
 
+  // 어항 실제 크기 (원래 1000x600 어항의 가로 1.5배, 세로 2배)
+  const GROW_W = 1.5, GROW_H = 2;
+  const TANK_W = 1000 * GROW_W, TANK_H = 600 * GROW_H;
+  // 크기는 이 단계 중 하나로만 정해짐 (화면 높이에 들어가는 가장 큰 것)
+  const ZOOMS = [1, 0.8, 0.65, 0.5];
+  const padTop = 58, padBottom = 100;
+  let Z = 0, lastVW = 0;
+  function pickZoom(vh) {
+    for (const z of ZOOMS) if (TANK_H * z <= vh - padTop - padBottom) return z;
+    return ZOOMS[ZOOMS.length - 1];
+  }
+
   function layout() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
-    W = window.innerWidth; H = window.innerHeight;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    Z = pickZoom(vh); lastVW = vw;
+    const tw = TANK_W * Z, th = TANK_H * Z;
+    const padX = vw > 600 ? 40 : 16;
+    W = Math.max(vw, Math.ceil(tw + padX * 2));
+    H = Math.max(vh, Math.ceil(th + padTop + padBottom));
     cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
-
-    // 원래 어항 대비 세로 2배, 가로 1.5배 (물고기·수초는 원래 크기 유지)
-    const GROW_W = 1.5, GROW_H = 2;
-    const aspect = (W > H ? 1.6 : 0.64) * GROW_W / GROW_H;
-    const padX = W > 600 ? 40 : 12;
-    const padTop = 58, padBottom = 100;
-    let tw = Math.min(W - padX * 2, (H - padTop - padBottom) * aspect);
-    let th = tw / aspect;
+    cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+    stage.style.width = W + 'px'; stage.style.height = H + 'px';
     tank.w = tw; tank.h = th;
     tank.x = (W - tw) / 2;
     tank.y = padTop + (H - padTop - padBottom - th) / 2;
     tank.waterTop = tank.y + th * 0.035;
     tank.sandTop = tank.y + th * 0.9;
     tank.bottom = tank.y + th;
-    S = clamp(Math.min(tw / (1000 * GROW_W), th / (600 * GROW_H)), 0.4, 1.35);
+    S = Z;
     tank.baseH = th / GROW_H; tank.baseW = tw / GROW_W;
 
     buildScenery();
@@ -349,7 +369,7 @@
 
   // 붕어마름: 가는 줄기 + 마디마다 바늘 같은 잎이 돌려나고, 끝은 여우꼬리처럼 촘촘
   function drawHornwort(p, t) {
-    const segs = 26;
+    const segs = S < 0.7 ? 18 : 24;
     const pts = [], angs = [];
     let ang = -Math.PI / 2 + p.lean * 0.3;
     let x = p.x, y = p.y;
@@ -374,7 +394,7 @@
         const [sx, sy] = pts[i], a = angs[i];
         const tipShrink = k > 0.8 ? 1 - (k - 0.8) * 2.4 : 1;
         const len = p.nl * tipShrink * (0.75 + 0.25 * Math.sin(i * 1.7 + p.phase));
-        const n = 8;
+        const n = S < 0.7 ? 6 : 8;
         for (let j = 0; j < n; j++) {
           const side = j % 2 ? 1 : -1;
           const spread = 0.55 + 1.35 * ((j >> 1) / (n / 2 - 1)) + ((i % 2) ? 0.2 : 0); // 위쪽~옆~아래쪽으로 퍼짐
@@ -1010,8 +1030,9 @@
     dropFood(tank.x + tank.w * rand(0.3, 0.7), n);
     if (!hintShown) { hintShown = true; hint.style.opacity = 1; setTimeout(() => hint.style.opacity = 0, 3500); }
   });
-  cvs.addEventListener('pointerdown', (e) => {
-    const x = e.clientX, y = e.clientY;
+  // click은 밀어서 스크롤할 땐 안 생기고, 톡 눌렀을 때만 생김
+  cvs.addEventListener('click', (e) => {
+    const x = e.offsetX, y = e.offsetY;
     if (x > tank.x && x < tank.x + tank.w && y > tank.y && y < tank.bottom) dropFood(x, 3 + ((Math.random() * 2) | 0));
   });
   // 가만히 두면 UI가 옅어져서 물멍에 집중
@@ -1067,9 +1088,19 @@
   betta.x = tank.x + tank.w * 0.65; betta.y = tank.waterTop + tank.h * 0.4; betta.facing = -1; betta.vx = -10 * S;
   pickSchoolGoal();
   initMotes();
+  function centerView() {
+    scroller.scrollLeft = (W - window.innerWidth) / 2;
+    scroller.scrollTop = (H - window.innerHeight) / 2;
+    const sw = document.getElementById('swipe');
+    if (W > window.innerWidth + 4) { sw.style.opacity = 1; setTimeout(() => sw.style.opacity = 0, 4000); }
+  }
+  centerView();
   window.addEventListener('resize', () => {
+    // 폰 주소창이 들어갔다 나왔다 하는 정도로는 다시 그리지 않음
+    if (pickZoom(window.innerHeight) === Z && Math.abs(window.innerWidth - lastVW) < 2) return;
     const ox = tank.x, oy = tank.y, ow = tank.w, oh = tank.h;
     layout();
+    centerView();
     for (const f of allFish()) { f.x = tank.x + (f.x - ox) / ow * tank.w; f.y = tank.y + (f.y - oy) / oh * tank.h; keepInside(f, true); }
     pellets.length = 0; bubbles.length = 0; betta.target = null; pickSchoolGoal();
   });
