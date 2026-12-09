@@ -567,8 +567,61 @@
   // ---------- 베타 (혼자, 느릿느릿 우아하게) ----------
   const betta = makeFish('betta');
   betta.L = () => 92 * S;
+  betta.resting = 0; betta.bedCooldown = 8;
+  // ---------- 베타 침대 (수면 근처 잎사귀 해먹) ----------
+  function bed() {
+    const L = betta.L();
+    const x0 = tank.x + 0.15 * L;           // 잎 시작 (유리 쪽)
+    const len = 1.75 * L;
+    const y = tank.waterTop + 0.55 * L;
+    return { x0, len, cx: x0 + len / 2, y, L, restX: Math.max(x0 + len * 0.42, tank.x + 0.72 * L), restY: y - 0.17 * L };
+  }
+  function drawBed(t) {
+    const b = bed(), L = b.L;
+    const sway = Math.sin(t * 0.6) * 0.02 + (betta.resting > 0 ? 0.015 : 0);
+    // 흡착판 + 줄기
+    const cupX = tank.x + 3 * S, cupY = b.y - 0.02 * L;
+    ctx.strokeStyle = 'rgba(70, 110, 60, 0.95)'; ctx.lineWidth = Math.max(1.5, 0.035 * L); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cupX + 0.04 * L, cupY); ctx.quadraticCurveTo(b.x0 - 0.02 * L, cupY - 0.03 * L, b.x0 + 0.04 * L, b.y); ctx.stroke();
+    ctx.fillStyle = 'rgba(210, 240, 245, 0.28)'; ctx.strokeStyle = 'rgba(220, 250, 255, 0.55)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.ellipse(cupX + 0.02 * L, cupY, 0.03 * L, 0.075 * L, 0, 0, TAU); ctx.fill(); ctx.stroke();
+    // 잎
+    ctx.save();
+    ctx.translate(b.x0, b.y);
+    ctx.rotate(-0.06 + sway);
+    const n = b.len;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(n * 0.15, -0.26 * n, n * 0.72, -0.24 * n, n, -0.03 * n);
+    ctx.bezierCurveTo(n * 0.75, 0.12 * n, n * 0.25, 0.14 * n, 0, 0);
+    ctx.closePath();
+    const lg = ctx.createLinearGradient(0, -0.18 * n, 0, 0.1 * n);
+    lg.addColorStop(0, '#7cc061'); lg.addColorStop(0.55, '#4f9440'); lg.addColorStop(1, '#2f6a2c');
+    ctx.fillStyle = lg; ctx.fill();
+    ctx.strokeStyle = 'rgba(30, 70, 30, 0.6)'; ctx.lineWidth = 1; ctx.stroke();
+    // 잎맥
+    ctx.strokeStyle = 'rgba(210, 245, 180, 0.45)'; ctx.lineWidth = Math.max(0.8, 0.012 * n);
+    ctx.beginPath(); ctx.moveTo(0.02 * n, 0); ctx.quadraticCurveTo(0.5 * n, -0.06 * n, 0.98 * n, -0.025 * n); ctx.stroke();
+    ctx.lineWidth = Math.max(0.5, 0.006 * n);
+    for (let i = 1; i <= 6; i++) {
+      const u = i / 7, mx = u * n, my = -0.06 * n * Math.sin(Math.PI * u) - 0.01 * n * u;
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.quadraticCurveTo(mx + 0.06 * n, my - 0.06 * n, mx + 0.1 * n, my - 0.11 * n * Math.sin(Math.PI * u)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.quadraticCurveTo(mx + 0.06 * n, my + 0.04 * n, mx + 0.1 * n, my + 0.07 * n * Math.sin(Math.PI * u)); ctx.stroke();
+    }
+    // 수면에서 내려오는 빛 하이라이트
+    ctx.fillStyle = 'rgba(230, 255, 200, 0.12)';
+    ctx.beginPath(); ctx.ellipse(0.45 * n, -0.1 * n, 0.25 * n, 0.03 * n, -0.05, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+
   function pickBettaTarget() {
     const b = bounds(betta);
+    // 가끔은 잎사귀 침대에 올라가서 쉼
+    if (betta.bedCooldown <= 0 && Math.random() < 0.35) {
+      const bd = bed();
+      betta.target = { x: bd.restX, y: bd.restY, bed: true };
+      return;
+    }
     // 가끔은 수초 근처나 수면 근처를 순찰
     const y = Math.random() < 0.25 ? lerp(b.t, b.t + (b.b - b.t) * 0.25, Math.random()) : lerp(b.t + (b.b - b.t) * 0.15, b.b, Math.random());
     betta.target = { x: lerp(b.l, b.r, Math.random()), y };
@@ -577,6 +630,20 @@
     const f = betta;
     let ax = 0, ay = 0, maxSpeed = 34 * S, accel = 22 * S;
     const food = nearestPellet(f, tank.w);
+    f.bedCooldown -= dt;
+    if (f.resting > 0 && !food) {
+      // 잎 위에 누워서 쉬는 중: 잎과 같이 살랑살랑
+      f.resting -= dt;
+      const bd = bed();
+      const tx = bd.restX, ty = bd.restY + Math.sin(now * 0.6) * 0.02 * bd.L * 0.6;
+      f.x = lerp(f.x, tx, 1 - Math.exp(-dt * 3)); f.y = lerp(f.y, ty, 1 - Math.exp(-dt * 3));
+      f.vx = 0.5 * S; f.vy = 0;
+      f.facing = lerp(f.facing, 1, 1 - Math.exp(-dt * 3));
+      f.phase += dt * 1.2;
+      if (f.resting <= 0) { f.bedCooldown = rand(25, 45); f.target = null; f.idle = 0; f.vx = 12 * S; }
+      return;
+    }
+    if (food && f.resting > 0) { f.resting = 0; f.bedCooldown = rand(20, 35); }
     if (food) {
       f.target = { x: food.x - (Math.sign(f.facing) || 1) * f.L() * 0.45, y: food.y };
       maxSpeed = 70 * S; accel = 60 * S; f.idle = 0;
@@ -592,13 +659,20 @@
       const dvx = dx / (d || 1) * maxSpeed * arrive - f.vx, dvy = dy / (d || 1) * maxSpeed * arrive - f.vy;
       const dl = Math.hypot(dvx, dvy) || 1;
       ax += dvx / dl * accel; ay += dvy / dl * accel;
-      if (d < 14 * S && !food) { f.target = null; f.idle = rand(1.5, 5); }
+      if (f.target.bed && !food) { const bd = bed(); f.target.x = bd.restX; f.target.y = bd.restY; }
+      if (d < (f.target.bed ? 0.2 * f.L() : 14 * S) && !food) {
+        if (f.target.bed) { f.resting = rand(9, 18); }
+        f.target = null; f.idle = rand(1.5, 5);
+      }
     } else {
       // 제자리에서 둥실 (호버링)
       ax -= f.vx * 0.9; ay += (Math.sin(now * 0.7 + f.seed * 9) * 4 * S - f.vy) * 0.8;
     }
-    const [wx, wy] = wallForce(f);
-    ax += wx * 40 * S; ay += wy * 40 * S;
+    // 침대로 가는 중이면 벽 밀어내는 힘을 끔 (침대가 벽 쪽에 붙어 있어서)
+    if (!(f.target && f.target.bed)) {
+      const [wx, wy] = wallForce(f);
+      ax += wx * 40 * S; ay += wy * 40 * S;
+    }
     integrate(f, ax, ay, dt, maxSpeed);
     if (food) tryEat(f);
     const sp = Math.hypot(f.vx, f.vy);
@@ -905,6 +979,7 @@
     drawCrumbs(dt);
     // 깊이 정렬은 단순하게: 테트라 → 베타 (베타가 주인공)
     for (const f of tetras) drawTetra(f);
+    drawBed(now);
     drawBetta(betta);
     for (const p of plantsFront) drawPlant(p, now);
     drawMotes(dt);
